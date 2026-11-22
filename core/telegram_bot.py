@@ -16,6 +16,7 @@ import threading
 from datetime import datetime
 from typing import Coroutine, Dict, Optional
 from concurrent.futures import Future
+from urllib.parse import urlsplit
 from telegram import Bot
 from telegram.error import RetryAfter, TelegramError
 import bot_config
@@ -26,6 +27,14 @@ from core.logger import (
 
 # Tek seferde bekleme yapılacak azami flood limiti süresi (saniye)
 MAX_RETRY_AFTER_SECONDS = 30
+# Telegram sendMessage tek mesaj karakter üst sınırı
+MAX_TELEGRAM_MESSAGE_LENGTH = 4096
+# Sabit şablon alanlarının mesaj kotasını taşmasını önleyen üst sınırlar
+MAX_SITE_NAME_LENGTH = 128
+MAX_DATE_DISPLAY_LENGTH = 64
+MIN_TITLE_SPACE = 64
+# 1. deneme + azami RetryAfter beklemesi + 2. deneme için yeterli thread köprüsü zaman aşımı (saniye)
+SEND_ANNOUNCEMENT_TIMEOUT = MAX_RETRY_AFTER_SECONDS + 35
 
 # --- Async Loop Thread Globals ---
 _loop: Optional[asyncio.AbstractEventLoop] = None  # Arkaplanda çalışacak event loop
@@ -111,7 +120,9 @@ class TelegramNotifier:
         if not admin_chat_id:
             return False
 
-        message = f"⚠️ <b>Duyuru-Bot Yönetici Bildirimi</b>\n\n{self._escape_html(text)}"
+        prefix = "⚠️ <b>Duyuru-Bot Yönetici Bildirimi</b>\n\n"
+        body = self._truncate_escaped(text, MAX_TELEGRAM_MESSAGE_LENGTH - len(prefix))
+        message = f"{prefix}{body}"
         try:
             await self._post_message(admin_chat_id, message, disable_preview=True)
             return True
@@ -145,26 +156,76 @@ class TelegramNotifier:
             header_text = "Yeni Duyuru"
             emoji = "🔔"
 
-        message = f"{emoji} <b>{header_text} - {self._escape_html(site_name)}</b>\n"
-        message += "━━━━━━━━━━━━━━━━━\n\n"
-        message += f"<b>{self._escape_html(title)}</b>\n\n"
-        if date:
-            message += f"📅 <i>{self._escape_html(date)}</i>\n\n"
-        if url:
-            safe_url = url.replace("'", "%27")
-            message += f"🔗 <a href='{safe_url}'>Duyuruyu Aç</a>\n"
-        message += "\n━━━━━━━━━━━━━━━━━"
-        return message
+        safe_site_name = self._truncate_escaped(site_name, MAX_SITE_NAME_LENGTH)
+        safe_date = self._truncate_escaped(date, MAX_DATE_DISPLAY_LENGTH)
+        header = (
+            f"{emoji} <b>{header_text} - {safe_site_name}</b>\n"
+            "━━━━━━━━━━━━━━━━━\n\n"
+        )
+        date_part = f"📅 <i>{safe_date}</i>\n\n" if safe_date else ""
+        url_part = (
+            f"🔗 <a href='{self._escape_url(url)}'>Duyuruyu Aç</a>\n"
+            if url and self._is_safe_http_url(url) else ""
+        )
+        footer = "\n━━━━━━━━━━━━━━━━━"
+
+        overhead = len(header) + len("<b></b>\n\n") + len(date_part) + len(url_part) + len(footer)
+        if url_part and MAX_TELEGRAM_MESSAGE_LENGTH - overhead < MIN_TITLE_SPACE:
+            url_part = ""
+            overhead = len(header) + len("<b></b>\n\n") + len(date_part) + len(footer)
+
+        safe_title = self._truncate_escaped(title, MAX_TELEGRAM_MESSAGE_LENGTH - overhead)
+        return f"{header}<b>{safe_title}</b>\n\n{date_part}{url_part}{footer}"
 
     @staticmethod
-    def _format_date(date_str: str) -> str:
+    def _is_safe_http_url(url: str) -> bool:
+        """URL değerinin kontrol karaktersiz, http/https şemalı ve geçerli host adına sahip olduğunu doğrular."""
+        raw = str(url).strip()
+        if not raw or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+            return False
+        try:
+            parts = urlsplit(raw)
+        except ValueError:
+            return False
+        return parts.scheme.lower() in ('http', 'https') and bool(parts.hostname)
+
+    @staticmethod
+    def _escape_url(url: str) -> str:
+        """URL değerini HTML `href='...'` özniteliği için güvenli hale getirir."""
+        no_whitespace = "".join("%20" if ch.isspace() else ch for ch in str(url).strip())
+        return html.escape(no_whitespace, quote=False).replace("'", "%27").replace('"', "%22")
+
+    def _truncate_escaped(self, text: str, max_escaped_len: int) -> str:
+        """Düz metni HTML-kaçışlı çıktı uzunluğu `max_escaped_len` sınırını aşmayacak biçimde kısaltır."""
+        if max_escaped_len <= 0:
+            return ""
+        escaped = self._escape_html(text)
+        if len(escaped) <= max_escaped_len:
+            return escaped
+        if max_escaped_len <= 3:
+            return "." * max_escaped_len
+
+        raw = str(text)
+        target = max_escaped_len - 3
+        low, high = 0, len(raw)
+        while low < high:
+            mid = (low + high + 1) // 2
+            if len(self._escape_html(raw[:mid])) <= target:
+                low = mid
+            else:
+                high = mid - 1
+        return self._escape_html(raw[:low]) + "..."
+
+    @staticmethod
+    def _format_date(date_str: object) -> str:
         """ISO tarih değerini (YYYY-MM-DD) kullanıcı dostu 'GG.AA.YYYY' biçimine çevirir."""
         if not date_str:
             return ""
+        text = str(date_str)
         try:
-            return datetime.fromisoformat(date_str).strftime('%d.%m.%Y')
-        except ValueError:
-            return date_str
+            return datetime.fromisoformat(text).strftime('%d.%m.%Y')
+        except (TypeError, ValueError):
+            return text
 
     def _escape_html(self, text: str) -> str:
         """
@@ -222,7 +283,7 @@ def stop_telegram_loop():
         log_debug("🔒 Telegram | Async loop thread durduruldu.")
 
 
-def _submit_coroutine(coro: Coroutine, label: str, timeout: int = 45) -> bool:
+def _submit_coroutine(coro: Coroutine, label: str, timeout: int = SEND_ANNOUNCEMENT_TIMEOUT) -> bool:
     """Coroutine'i çalışan async loop'a gönderir ve sonucunu senkron olarak bekler."""
     if not _loop_ready.is_set() or not _notifier or not _loop:
         coro.close()
@@ -251,7 +312,7 @@ def send_to_telegram(channel_id: str, site_name: str, announcement: Dict, messag
     return _submit_coroutine(
         _notifier.send_announcement(channel_id, site_name, announcement, message_type),
         label=site_name,
-        timeout=45
+        timeout=SEND_ANNOUNCEMENT_TIMEOUT
     )
 
 

@@ -158,6 +158,53 @@ class TestScraperBSEU(unittest.TestCase):
 
         self.assertEqual(content, f'file:{url}')
 
+    def test_non_html_redirect_uses_final_response_url(self):
+        requested_url = 'https://www.bilecik.edu.tr/bilgisayar/Icerik/123'
+        resp = SimpleNamespace(
+            text='%PDF-1.4...',
+            headers={'Content-Type': 'application/pdf'},
+            url='https://www.bilecik.edu.tr/dosya/Son Program.pdf',
+        )
+        with patch.object(self.scraper, '_fetch_url', return_value=resp):
+            content = self.scraper.fetch_announcement_content(requested_url)
+
+        self.assertEqual(content, 'file:https://www.bilecik.edu.tr/dosya/Son%20Program.pdf')
+
+    def test_cards_with_non_http_or_fragment_href_are_skipped(self):
+        html = (
+            make_card(title='Diyez', href='#', icerik_id='1')
+            + make_card(title='Bölüm', href='#top', icerik_id='2')
+            + make_card(title='Boşluk', href='   ', icerik_id='3')
+            + make_card(title='JS', href='javascript:void(0)', icerik_id='4')
+            + make_card(title='Mail', href='mailto:test@bilecik.edu.tr', icerik_id='5')
+            + make_card(title='Geçerli', href='/bilgisayar/Icerik/Gecerli_1', icerik_id='6')
+        )
+        self.assertEqual([item['id'] for item in self._parse(html)], ['6'])
+
+    def test_cards_with_hostless_or_private_urls_are_skipped(self):
+        html = (
+            make_card(title='Boş HTTP', href='http://', icerik_id='1')
+            + make_card(title='Boş HTTPS', href='https://', icerik_id='2')
+            + make_card(title='Relative Scheme', href='http:foo/bar', icerik_id='3')
+            + make_card(title='Loopback', href='//127.0.0.1/admin', icerik_id='4')
+            + make_card(title='Metadata', href='http://169.254.169.254/latest/meta-data/', icerik_id='5')
+            + make_card(title='Decimal IP', href='http://2130706433/secret.pdf', icerik_id='6')
+            + make_card(title='Backslash SSRF', href='http://127.0.0.1:8080\\@8.8.8.8/a', icerik_id='7')
+            + make_card(title='Geçerli', href='/bilgisayar/Icerik/Gecerli_2', icerik_id='8')
+        )
+        self.assertEqual([item['id'] for item in self._parse(html)], ['8'])
+
+    def test_redirected_html_announcement_resolves_links_against_final_url(self):
+        resp = SimpleNamespace(
+            text='<div class="icerik-govde"><p>Detay <a href="dosya.pdf">Ek</a></p></div>',
+            headers={'Content-Type': 'text/html; charset=utf-8'},
+            url='https://www.bilecik.edu.tr/alt/Sayfa/99',
+        )
+        with patch.object(self.scraper, '_fetch_url', return_value=resp):
+            content = self.scraper.fetch_announcement_content('https://www.bilecik.edu.tr/bilgisayar/Icerik/1')
+
+        self.assertEqual(content, 'Detay Ek\nlink:https://www.bilecik.edu.tr/alt/Sayfa/dosya.pdf')
+
 
 if __name__ == '__main__':
     unittest.main()

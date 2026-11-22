@@ -10,7 +10,7 @@ BŞEÜ'nün '.../arama/4' (Duyurular) formatındaki tüm siteleriyle uyumludur.
 from datetime import datetime
 from bs4 import BeautifulSoup
 from typing import List, Dict, Optional
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 from .base_scraper import BaseScraper
 from core.logger import log_debug, log_info, log_warning, log_error
 
@@ -50,10 +50,11 @@ class BilecikSEUScraper(BaseScraper):
 
         log_debug(f"🌐 [{self.name}] Duyuru İçeriği çekiliyor: {url}")
         response = self._fetch_url(url)  # Hata durumunda exception fırlatır
+        final_url = getattr(response, 'url', None) or url
 
         if not self._is_html_response(response):
-            log_debug(f"📎 [{self.name}] HTML dışı yanıt, dosya referansı döndürülüyor: {url}")
-            return f"file:{self._sanitize_url(url)}"
+            log_debug(f"📎 [{self.name}] HTML dışı yanıt, dosya referansı döndürülüyor: {final_url}")
+            return f"file:{self._sanitize_url(final_url)}"
 
         soup = BeautifulSoup(response.text, 'lxml')
 
@@ -61,11 +62,11 @@ class BilecikSEUScraper(BaseScraper):
         content_div = soup.select_one('div.icerik-govde div.icerik-govde')
         if not content_div:
             # 2. Bulamazsa, ana (dış) 'icerik-govde' div'ini ara
-            log_debug(f"⚠️ [{self.name}] İç-içe 'icerik-govde' bulunamadı. Ana 'icerik-govde' aranacak: {url}")
+            log_debug(f"⚠️ [{self.name}] İç-içe 'icerik-govde' bulunamadı. Ana 'icerik-govde' aranacak: {final_url}")
             content_div = soup.find('div', class_='icerik-govde')
 
         if content_div:
-            return self._normalize_content(content_div, base_url=url)
+            return self._normalize_content(content_div, base_url=final_url)
 
         # 3. O da bulunamazsa None döndür.
         log_debug(f"⚠️ [{self.name}] 'icerik-govde' bulunamadı. URL: {url}")
@@ -114,11 +115,24 @@ class BilecikSEUScraper(BaseScraper):
                     continue
 
                 title = self._clean_text(link_tag.get_text())
-                relative_url = link_tag.get('href')
-                if not relative_url or not title:
+                raw_href = link_tag.get('href')
+                relative_url = raw_href.strip() if isinstance(raw_href, str) else ''
+                if not relative_url or relative_url.startswith('#') or not title:
+                    continue
+
+                try:
+                    raw_parsed = urlsplit(relative_url)
+                except ValueError:
+                    log_warning(f"⚠️ {self.name}: Geçersiz bağlantı biçimi atlanıyor: {relative_url}")
+                    continue
+                if raw_parsed.scheme and not raw_parsed.hostname:
+                    log_warning(f"⚠️ {self.name}: Eksik host bilgisi olan bağlantı atlanıyor: {relative_url}")
                     continue
 
                 full_url = urljoin(base_url, relative_url)
+                if not self._is_public_url(full_url):
+                    log_warning(f"⚠️ {self.name}: İzin verilmeyen bağlantı atlanıyor: {full_url}")
+                    continue
 
                 # Karttaki stabil içerik ID'sini (data-icerikid) kullan;
                 # bulunamazsa yedek olarak URL'den ID üret

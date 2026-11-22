@@ -1,12 +1,14 @@
 """core/database.py testleri: şema, WAL, indeks ve bildirim kuyruğu."""
 
 import os
+import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from unittest.mock import patch
 
-import bot_config
 import tests.support  # noqa: F401
+import bot_config
 from core.database import SCHEMA_VERSION, Database
 from tests.support import make_announcement
 
@@ -68,6 +70,97 @@ class TestDatabase(unittest.TestCase):
             self.assertEqual(second.get_total_announcements(SITE), 1)
         finally:
             second.close()
+
+    def test_older_schema_version_raises_runtime_error(self):
+        self.db.close()
+        old_path = os.path.join(self._tmpdir.name, 'old.db')
+        with closing(sqlite3.connect(old_path)) as conn:
+            conn.execute('CREATE TABLE announcements (id INTEGER PRIMARY KEY)')
+            conn.execute('PRAGMA user_version = 0')
+            conn.commit()
+
+        with patch.object(bot_config, 'DATABASE_PATH', old_path):
+            with self.assertRaisesRegex(RuntimeError, 'uyumsuz'):
+                Database()
+
+        with closing(sqlite3.connect(old_path)) as conn:
+            self.assertEqual(conn.execute('PRAGMA user_version').fetchone()[0], 0)
+            self.assertEqual(conn.execute('PRAGMA journal_mode').fetchone()[0].lower(), 'delete')
+
+    def test_newer_schema_version_raises_runtime_error(self):
+        self.db.close()
+        newer_path = os.path.join(self._tmpdir.name, 'newer.db')
+        newer_version = SCHEMA_VERSION + 1
+        with closing(sqlite3.connect(newer_path)) as conn:
+            conn.execute('CREATE TABLE announcements (id INTEGER PRIMARY KEY)')
+            conn.execute(f'PRAGMA user_version = {newer_version}')
+            conn.commit()
+
+        with patch.object(bot_config, 'DATABASE_PATH', newer_path):
+            with self.assertRaisesRegex(RuntimeError, 'uyumsuz'):
+                Database()
+
+        with closing(sqlite3.connect(newer_path)) as conn:
+            self.assertEqual(conn.execute('PRAGMA user_version').fetchone()[0], newer_version)
+            self.assertEqual(conn.execute('PRAGMA journal_mode').fetchone()[0].lower(), 'delete')
+
+    def test_corrupt_database_releases_handle_on_error(self):
+        self.db.close()
+        corrupt_path = os.path.join(self._tmpdir.name, 'corrupt.db')
+        with open(corrupt_path, 'wb') as f:
+            f.write(b'not a valid sqlite database')
+
+        with patch.object(bot_config, 'DATABASE_PATH', corrupt_path):
+            with self.assertRaises(sqlite3.DatabaseError):
+                Database()
+
+        os.remove(corrupt_path)
+        self.assertFalse(os.path.exists(corrupt_path))
+
+    def test_foreign_tables_with_version_zero_raises_without_mutating(self):
+        self.db.close()
+        foreign_path = os.path.join(self._tmpdir.name, 'foreign.db')
+        with closing(sqlite3.connect(foreign_path)) as conn:
+            conn.execute('CREATE TABLE other_app (x INTEGER)')
+            conn.commit()
+
+        with patch.object(bot_config, 'DATABASE_PATH', foreign_path):
+            with self.assertRaisesRegex(RuntimeError, 'ait olmayan'):
+                Database()
+
+        with closing(sqlite3.connect(foreign_path)) as conn:
+            tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            self.assertEqual(tables, {'other_app'})
+            self.assertEqual(conn.execute('PRAGMA user_version').fetchone()[0], 0)
+            self.assertEqual(conn.execute('PRAGMA journal_mode').fetchone()[0].lower(), 'delete')
+
+    def test_version_nonzero_without_announcements_raises_without_mutating(self):
+        self.db.close()
+        stamped_path = os.path.join(self._tmpdir.name, 'stamped.db')
+        with closing(sqlite3.connect(stamped_path)) as conn:
+            conn.execute('PRAGMA user_version = 2')
+            conn.commit()
+
+        with patch.object(bot_config, 'DATABASE_PATH', stamped_path):
+            with self.assertRaisesRegex(RuntimeError, 'uyumsuz'):
+                Database()
+
+        with closing(sqlite3.connect(stamped_path)) as conn:
+            self.assertEqual(conn.execute('PRAGMA user_version').fetchone()[0], 2)
+            self.assertEqual(conn.execute('PRAGMA journal_mode').fetchone()[0].lower(), 'delete')
+
+    def test_write_methods_handle_reopen_failure_without_uncaught_rollback_error(self):
+        self.db.close()
+        unopenable_dir = os.path.join(self._tmpdir.name, 'missing_dir')
+        self.db.db_path = os.path.join(unopenable_dir, 'duyurular.db')
+
+        self.assertFalse(self.db.save_announcement(SITE, make_announcement('1'), pending='new'))
+        self.assertFalse(
+            self.db.update_announcement(SITE, '1', 'Başlık', 'https://example.test/1', None, None, True)
+        )
+        self.assertIsNone(self.db.mark_notification_sent(1))
+        self.assertEqual(self.db.record_notification_failure(1), 0)
+        self.assertIsNone(self.db.abandon_notification(1))
 
     # ----------------------------------------------------------------- Hash
 

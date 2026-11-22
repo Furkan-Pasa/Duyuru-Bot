@@ -14,12 +14,17 @@ iki metodu @abstractmethod gereği EZMEK (override) zorundadır:
 2. `fetch_announcement_content`: Tek bir duyuru URL'ine gidip normalize edilmiş içerik metnini döndürür.
 """
 
+import hashlib
+import ipaddress
+import socket
 import time
 import requests
 from bs4 import BeautifulSoup
 from typing import List, Dict, Optional
 from abc import ABC, abstractmethod  # Soyut sınıf için
 from urllib.parse import quote, urljoin, urlsplit, urlunsplit
+from urllib3.exceptions import LocationParseError
+from urllib3.util import parse_url as urllib3_parse_url
 
 import bot_config
 from core.logger import log_info, log_error, log_debug, log_scraper_error, log_scraper_success, log_warning
@@ -30,6 +35,18 @@ class BaseScraper(ABC):
         '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx',
         '.odt', '.ods', '.odp', '.zip', '.rar', '.7z',
         '.jpg', '.jpeg', '.png', '.gif', '.webp', '.svg', '.mp4', '.mp3',
+    )
+    MAX_HTML_BYTES = 5 * 1024 * 1024  # 5 MB
+    MAX_REDIRECTS = 5
+    REDIRECT_STATUS_CODES = frozenset({301, 302, 303, 307, 308})
+    HTML_CONTENT_TYPES = frozenset({
+        'text/html', 'application/xhtml+xml', 'text/plain', 'text/xml', 'application/xml',
+    })
+    _BLOCKED_IPV6_NETWORKS = (
+        ipaddress.IPv6Network('64:ff9b::/96'),
+        ipaddress.IPv6Network('64:ff9b:1::/48'),
+        ipaddress.IPv6Network('::/96'),
+        ipaddress.IPv6Network('::ffff:0:0:0/96'),
     )
     """
     Soyut temel scraper sınıfı.
@@ -70,20 +87,63 @@ class BaseScraper(ABC):
 
         return session
 
+    @staticmethod
+    def _close_response(response: object) -> None:
+        """Açık HTTP yanıtını (bağlantı akışı varsa) güvenli şekilde kapatır."""
+        if getattr(response, "raw", None) is not None or getattr(response, "_content_consumed", False):
+            close_fn = getattr(response, "close", None)
+            if callable(close_fn):
+                close_fn()
+
+    def _read_limited_content(self, response: requests.Response) -> None:
+        """HTML yanıt gövdesini `MAX_HTML_BYTES` sınırını aşmayacak şekilde okur."""
+        content_length = response.headers.get("Content-Length") if response.headers else None
+        if content_length is not None:
+            try:
+                declared_length = int(content_length)
+            except (TypeError, ValueError):
+                declared_length = None
+            if declared_length is not None and declared_length > self.MAX_HTML_BYTES:
+                raise ValueError(
+                    f"HTML yanıt boyutu üst sınırı aşıyor ({declared_length} > {self.MAX_HTML_BYTES} bayt)"
+                )
+
+        raw_content = getattr(response, "_content", None)
+        if raw_content is False:
+            chunks = []
+            total = 0
+            for chunk in response.iter_content(chunk_size=65536):
+                if not chunk:
+                    continue
+                total += len(chunk)
+                if total > self.MAX_HTML_BYTES:
+                    raise ValueError(
+                        f"HTML yanıt boyutu üst sınırı aşıyor (>{self.MAX_HTML_BYTES} bayt)"
+                    )
+                chunks.append(chunk)
+            response._content = b"".join(chunks)
+            response._content_consumed = True
+        elif isinstance(raw_content, (bytes, bytearray)) and len(raw_content) > self.MAX_HTML_BYTES:
+            raise ValueError(
+                f"HTML yanıt boyutu üst sınırı aşıyor ({len(raw_content)} > {self.MAX_HTML_BYTES} bayt)"
+            )
+
     def _fetch_url(self, url: str) -> requests.Response:
         """
-        Yeniden deneme (retry) mantığı içeren HTTP GET yardımcısı.
+        Yeniden deneme (retry), yönlendirme ve SSRF koruması içeren HTTP GET yardımcısı.
 
         Tüm HTTP istekleri bu metodu kullanır. `bot_config`'deki
         'MAX_RETRIES' ve 'RETRY_DELAY' ayarlarına göre geçici hatalarda
-        (Timeout, ConnectionError, 5xx, 429) yeniden dener.
+        (Timeout, ConnectionError, ChunkedEncodingError, 5xx, 429) yeniden dener.
         Kalıcı 4xx istemci hatalarında (429 hariç) yeniden denemeden hata fırlatır.
+        Yönlendirmeler her adımda hedef URL ve HTML dışı yanıtlar için gövde
+        indirilmeden güvenli biçimde takip edilir.
 
         Args:
             url: Çekilecek URL.
 
         Returns:
-            requests.Response: Başarılı HTTP yanıtı (encoding düzeltilmiş).
+            requests.Response: Başarılı HTTP yanıtı (HTML ise encoding düzeltilmiş).
 
         Raises:
             Exception: Max retry aşıldığında veya yeniden denenemez hata durumunda.
@@ -93,13 +153,60 @@ class BaseScraper(ABC):
 
         while retries < bot_config.MAX_RETRIES:
             try:
-                # İstekler arası güvenlik gecikmesi
-                time.sleep(bot_config.REQUEST_DELAY_MS / 1000.0)
+                current_url = request_url
+                redirects = 0
 
-                response = self.session.get(request_url, timeout=bot_config.REQUEST_TIMEOUT)
+                while True:
+                    if not self._is_public_url(current_url):
+                        raise ValueError(f"İzin verilmeyen hedef adresi: {current_url}")
 
-                # HTTP 4xx veya 5xx hata kodları için kontrol
-                response.raise_for_status()
+                    # İstekler arası güvenlik gecikmesi
+                    time.sleep(bot_config.REQUEST_DELAY_MS / 1000.0)
+
+                    self._validate_request_url(current_url)
+
+                    response = self.session.get(
+                        current_url,
+                        timeout=bot_config.REQUEST_TIMEOUT,
+                        stream=True,
+                        allow_redirects=False,
+                    )
+                    redirect_target = None
+                    try:
+                        if response.status_code in self.REDIRECT_STATUS_CODES:
+                            headers = getattr(response, "headers", None)
+                            raw_location = headers.get("Location") if headers else None
+                            decoded_location = self._decode_redirect_location(raw_location)
+                            if not decoded_location:
+                                raise ValueError(
+                                    f"Yönlendirme yanıtında geçerli Location başlığı yok "
+                                    f"({response.status_code}): {current_url}"
+                                )
+                            redirects += 1
+                            if redirects > self.MAX_REDIRECTS:
+                                raise requests.exceptions.TooManyRedirects(
+                                    f"Azami yönlendirme sınırı ({self.MAX_REDIRECTS}) aşıldı: {url}"
+                                )
+                            redirect_target = self._sanitize_url(urljoin(current_url, decoded_location))
+                        else:
+                            # HTTP 4xx veya 5xx hata kodları için kontrol
+                            response.raise_for_status()
+
+                            if isinstance(response, requests.Response) and not response.url:
+                                response.url = current_url
+
+                            if not self._is_html_response(response):
+                                return response
+
+                            self._read_limited_content(response)
+                    finally:
+                        self._close_response(response)
+
+                    if redirect_target is not None:
+                        current_url = redirect_target
+                        continue
+
+                    break
 
                 # Sunucu Content-Type içinde charset bildirmediyse tahmini veya utf-8 kullan
                 content_type = response.headers.get("Content-Type", "") if response.headers else ""
@@ -120,7 +227,11 @@ class BaseScraper(ABC):
                 if retries < bot_config.MAX_RETRIES:
                     time.sleep(bot_config.RETRY_DELAY)
 
-            except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as e:
+            except (
+                requests.exceptions.Timeout,
+                requests.exceptions.ConnectionError,
+                requests.exceptions.ChunkedEncodingError,
+            ) as e:
                 retries += 1
                 log_warning(f"⚠️ [{self.name}] Bağlantı hatası ({e.__class__.__name__}). Retry {retries}/{bot_config.MAX_RETRIES}: {url}")
                 if retries < bot_config.MAX_RETRIES:
@@ -150,6 +261,9 @@ class BaseScraper(ABC):
         log_debug(f"🌐 [{self.name}] Sayfa çekiliyor... ({self.url})")
 
         response = self._fetch_url(self.url)
+        if not self._is_html_response(response):
+            content_type = response.headers.get("Content-Type", "") if response.headers else ""
+            raise ValueError(f"Beklenmeyen içerik tipi: {content_type}")
 
         # lxml parser ile parse et (hızlı)
         soup = BeautifulSoup(response.text, "lxml")
@@ -290,7 +404,11 @@ class BaseScraper(ABC):
             src = media_tag['src'].strip()
             if not src:
                 continue
-            parts.append(f"media:{urljoin(root_url, src)}")
+            if src.lower().startswith('data:'):
+                digest = hashlib.sha256(src.encode('utf-8')).hexdigest()
+                parts.append(f"media:data:{digest}")
+            else:
+                parts.append(f"media:{urljoin(root_url, src)}")
 
         return "\n".join(parts) if parts else None
 
@@ -300,16 +418,117 @@ class BaseScraper(ABC):
         path = urlsplit(url.strip()).path.lower().rstrip('/')
         return path.endswith(cls.DIRECT_FILE_EXTENSIONS)
 
-    @staticmethod
-    def _is_html_response(response: object) -> bool:
-        """HTTP yanıtının Content-Type başlığı HTML/XML/metin ise (veya başlık yoksa) True döndürür."""
+    @classmethod
+    def _is_html_response(cls, response: object) -> bool:
+        """HTTP yanıtının medya tipi izinli HTML/XML/metin tiplerinden biriyse (veya başlık yoksa) True döndürür."""
         headers = getattr(response, 'headers', None)
         if not headers:
             return True
-        content_type = (headers.get('Content-Type') or '').lower()
+        content_type = (headers.get('Content-Type') or '').strip()
         if not content_type:
             return True
-        return any(token in content_type for token in ('text/html', 'application/xhtml', 'text/plain', 'xml'))
+        media_type = content_type.split(';', 1)[0].strip().lower()
+        return media_type in cls.HTML_CONTENT_TYPES
+
+    @staticmethod
+    def _decode_redirect_location(location: Optional[str]) -> str:
+        """HTTP Location başlığındaki ham UTF-8 baytlarını mojibake olmadan çözer."""
+        if not location:
+            return ""
+        text = str(location).strip()
+        if not text:
+            return ""
+        try:
+            return text.encode("latin-1").decode("utf-8").strip()
+        except (UnicodeEncodeError, UnicodeDecodeError):
+            return text
+
+    @staticmethod
+    def _parse_ip_literal(host: str):
+        """IP adresini (standart ve eski IPv4 biçimleri dahil) ayrıştırır; değilse None döndürür."""
+        try:
+            return ipaddress.ip_address(host)
+        except ValueError:
+            pass
+        try:
+            return ipaddress.IPv4Address(socket.inet_aton(host))
+        except OSError:
+            return None
+
+    @classmethod
+    def _is_public_ip(cls, ip_obj) -> bool:
+        """IP adresinin genel (loopback, özel ağ, link-local, multicast ve gömülü önek dışı) olduğunu doğrular."""
+        if isinstance(ip_obj, ipaddress.IPv6Address):
+            mapped = getattr(ip_obj, 'ipv4_mapped', None)
+            if mapped is not None:
+                return mapped.is_global and not mapped.is_multicast
+            if any(ip_obj in net for net in cls._BLOCKED_IPV6_NETWORKS):
+                return False
+        return ip_obj.is_global and not ip_obj.is_multicast
+
+    @classmethod
+    def _is_public_url(cls, url: str) -> bool:
+        """URL'in http/https şemasına, ayrıştırıcı-uyumlu host'a ve genel hedef adresine sahip olduğunu kontrol eder."""
+        cleaned = str(url).strip()
+        if not cleaned or any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+            return False
+
+        try:
+            parts = urlsplit(cleaned)
+            split_port = parts.port
+            u3 = urllib3_parse_url(cleaned)
+        except (ValueError, LocationParseError):
+            return False
+
+        scheme = parts.scheme.lower()
+        if scheme not in ('http', 'https') or not parts.hostname:
+            return False
+        if '\\' in parts.netloc or '@' in parts.netloc:
+            return False
+
+        u3_scheme = (u3.scheme or '').lower()
+        u3_host = (u3.host or '').strip('[]').lower()
+        expected_host = parts.hostname.lower()
+        try:
+            idna_host = expected_host.encode('idna').decode('ascii').lower()
+        except UnicodeError:
+            idna_host = expected_host
+
+        if u3_scheme != scheme or u3_host not in (expected_host, idna_host) or u3.port != split_port:
+            return False
+
+        lower_host = expected_host.rstrip('.')
+        if not lower_host or lower_host == 'localhost' or lower_host.endswith(('.localhost', '.local', '.internal')):
+            return False
+
+        ip_obj = cls._parse_ip_literal(lower_host)
+        if ip_obj is not None:
+            return cls._is_public_ip(ip_obj)
+        return True
+
+    def _validate_request_url(self, url: str) -> None:
+        """İstek gönderilmeden önce URL'i şema ve iç ağ (SSRF) kurallarına göre doğrular."""
+        if not self._is_public_url(url):
+            raise ValueError(f"İzin verilmeyen hedef adresi: {url}")
+
+        hostname = urlsplit(url.strip()).hostname or ''
+        lower_host = hostname.lower().rstrip('.')
+        if self._parse_ip_literal(lower_host) is not None:
+            return
+
+        try:
+            infos = socket.getaddrinfo(hostname, None, type=socket.SOCK_STREAM)
+        except socket.gaierror:
+            return
+
+        for info in infos:
+            addr = info[4][0].split('%', 1)[0]
+            try:
+                ip_obj = ipaddress.ip_address(addr)
+            except ValueError:
+                continue
+            if not self._is_public_ip(ip_obj):
+                raise ValueError(f"İzin verilmeyen iç ağ hedefi: {hostname}")
 
     @staticmethod
     def _sanitize_url(url: str) -> str:

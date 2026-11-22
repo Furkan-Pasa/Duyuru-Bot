@@ -8,25 +8,65 @@ bu dosyadan okunur, '.env' dosyasından gizli bilgileri yükler.
 import os
 import re
 
+_DEFAULT_ENV_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+
+
+def _parse_env_value(raw_value: str) -> str:
+    """`.env` satır değerindeki tırnakları, kaçışları ve satır içi yorumları ayrıştırır."""
+    value = raw_value.strip()
+    if value and value[0] == "'":
+        end_idx = value.find("'", 1)
+        if end_idx != -1:
+            remainder = value[end_idx + 1:].strip()
+            if not remainder or remainder.startswith("#"):
+                return value[1:end_idx]
+    elif value and value[0] == '"':
+        chars = []
+        idx = 1
+        while idx < len(value):
+            ch = value[idx]
+            if ch == "\\" and idx + 1 < len(value) and value[idx + 1] in ('"', "\\"):
+                chars.append(value[idx + 1])
+                idx += 2
+                continue
+            if ch == '"':
+                remainder = value[idx + 1:].strip()
+                if not remainder or remainder.startswith("#"):
+                    return "".join(chars)
+                break
+            chars.append(ch)
+            idx += 1
+    return re.split(r"\s+#", value, maxsplit=1)[0].rstrip()
+
+
+def _load_dotenv_fallback(dotenv_path: str = _DEFAULT_ENV_PATH, encoding: str = "utf-8-sig") -> bool:
+    """`python-dotenv` kurulu değilken `.env` dosyasını ortam değişkenlerine yükler."""
+    if not os.path.exists(dotenv_path):
+        return False
+    with open(dotenv_path, encoding=encoding) as f:
+        for raw_line in f:
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            if line.startswith(("export ", "export\t")):
+                line = line[6:].strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+            key, raw_value = line.split("=", 1)
+            key = key.strip()
+            if not key or key.startswith("#"):
+                continue
+            os.environ.setdefault(key, _parse_env_value(raw_value))
+    return True
+
+
 try:
     from dotenv import load_dotenv
 except ImportError:
-    def load_dotenv(dotenv_path: str = ".env") -> bool:
-        if not os.path.exists(dotenv_path):
-            return False
-        with open(dotenv_path, encoding="utf-8") as f:
-            for raw_line in f:
-                line = raw_line.strip()
-                if not line or line.startswith("#") or "=" not in line:
-                    continue
-                key, value = line.split("=", 1)
-                key = key.strip()
-                value = value.strip().strip('"').strip("'")
-                os.environ.setdefault(key, value)
-        return True
+    load_dotenv = _load_dotenv_fallback
 
 # .env dosyasını yükle
-load_dotenv()
+load_dotenv(_DEFAULT_ENV_PATH, encoding="utf-8-sig")
 
 # ===================================================
 # TELEGRAM AYARLARI
@@ -190,6 +230,10 @@ def validate_config() -> None:
         if not isinstance(schedule_minutes, (list, tuple)) or not schedule_minutes:
             raise ValueError(f"'{site_label}' için 'schedule_minutes' boş olmayan bir liste olmalı.")
         for raw_minute in schedule_minutes:
+            if isinstance(raw_minute, (bool, float)):
+                raise ValueError(
+                    f"'{site_label}' için geçersiz dakika değeri: {raw_minute!r}"
+                )
             try:
                 minute = int(raw_minute)
             except (TypeError, ValueError) as exc:

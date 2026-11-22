@@ -1,7 +1,9 @@
 """Tüm birim testleri için ortak kurulum, sahte nesneler ve yardımcılar."""
 
+import atexit
 import logging
 import os
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -26,6 +28,20 @@ from core import logger as logger_module  # noqa: E402
 for _handler in list(logger_module.logger.handlers):
     if type(_handler) is logging.StreamHandler:
         logger_module.logger.removeHandler(_handler)
+
+
+def _cleanup_test_logs() -> None:
+    """Test süreci sonunda açık log handler'larını kapatıp geçici log klasörünü siler."""
+    for handler in list(logger_module.logger.handlers):
+        logger_module.logger.removeHandler(handler)
+        try:
+            handler.close()
+        except Exception:
+            pass
+    shutil.rmtree(_TEST_LOG_DIR, ignore_errors=True)
+
+
+atexit.register(_cleanup_test_logs)
 
 from core import scheduler as scheduler_module  # noqa: E402
 

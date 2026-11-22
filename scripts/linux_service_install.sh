@@ -2,7 +2,7 @@
 set -e
 
 # =========================================
-# Duyuru-Bot systemd Servis Kurulum Betiği 
+# Duyuru-Bot systemd Servis Kurulum Betiği
 # =========================================
 
 # root yetkisi kontrolü
@@ -45,7 +45,7 @@ Type=simple
 User=$USER_NAME
 Group=$GROUP_NAME
 WorkingDirectory=$PROJECT_PATH
-ExecStart=$START_SCRIPT_PATH
+ExecStart="$START_SCRIPT_PATH"
 
 # Bot çökerse yeniden başlat
 Restart=on-failure

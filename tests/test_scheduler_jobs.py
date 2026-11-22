@@ -48,6 +48,14 @@ class TestSchedulerJobs(SchedulerTestCase):
         self.assertEqual(scheduler.scheduler.get_jobs(), [])
         self.assertFalse(scheduler.scheduler.running)
 
+    def test_start_accepts_integer_schedule_minutes(self):
+        site = {**make_site('site_a', 'Site A'), 'schedule_minutes': [5, 35]}
+        jobs = start_paused(self.make_scheduler(site))
+
+        self.assertIn('check_site_a', jobs)
+        minute_expr = str(jobs['check_site_a'].trigger.fields[6])
+        self.assertEqual(minute_expr, '5,35')
+
 
 if __name__ == '__main__':
     unittest.main()

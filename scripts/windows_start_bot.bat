@@ -2,7 +2,7 @@
 color a
 
 :: Scriptin calistigi klasorun bir ustune (proje kok dizinine) git
-pushd %~dp0..
+pushd "%~dp0.."
 
 :: Sanal ortam aktive ediliyor (.env degiskenleri bot_config.py tarafindan yuklenir)
 call .\.venv\Scripts\activate.bat

@@ -65,11 +65,12 @@ Botun çalışması için gizli anahtarlarınızı ve ayarlarınızı yapıland�
 
 #### 1. `.env` Dosyası
 
-- `.env.example` dosyasının adını `.env` olarak değiştirin.
-- `.env` dosyasını açın ve aşağıdaki değişkenleri doldurun:
+- `.env.example` dosyasını `.env` olarak kopyalayın, yalnızca kendi kullanıcınızın okuyabilmesi için izinlerini `600` yapın ve içini doldurun:
 
-```Bash
-sudo nano .env
+```bash
+cp .env.example .env
+chmod 600 .env
+nano .env
 ```
 
   - `TELEGRAM_BOT_TOKEN`: `@BotFather`'dan aldığınız bot token'ı.

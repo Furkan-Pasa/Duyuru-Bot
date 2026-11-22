@@ -2,11 +2,11 @@
 
 import unittest
 
-from core.database import Database
 from tests.support import (
     Harness, SchedulerTestCase, content_url,
     make_announcement as ann, make_site,
 )
+from core.database import Database
 
 
 class TestScheduler(SchedulerTestCase):
@@ -42,6 +42,30 @@ class TestScheduler(SchedulerTestCase):
         harness.run([ann(str(i)) for i in range(10, 0, -1)])
 
         self.assertEqual(harness.db.get_total_announcements('site_a'), 4)
+
+    def test_first_run_skips_announcement_without_id(self):
+        harness = self.make_harness()
+        page = [{**ann('5'), 'id': ''}, ann('4'), ann('3'), ann('2'), ann('1')]
+
+        self.assertEqual(harness.run(page), [('new', '3'), ('new', '4')])
+        self.assertEqual(harness.db.get_total_announcements('site_a'), 4)
+        self.assertIsNone(harness.record(''))
+
+    def test_first_run_with_only_empty_ids_records_scrape_failure(self):
+        harness = self.make_harness()
+        page = [{**ann('1'), 'id': '   '}, {**ann('2'), 'id': ''}]
+
+        self.assertEqual(harness.run(page), [])
+        self.assertEqual(harness.db.get_total_announcements('site_a'), 0)
+        self.assertEqual(harness.scheduler.failure_counts['site_a'], 1)
+
+    def test_first_run_deduplicates_repeated_ids_keeping_newest(self):
+        harness = self.make_harness()
+        page = [ann('1', 'Yeni Kopya'), ann('1', 'Eski Kopya')]
+
+        self.assertEqual(harness.run(page), [('new', '1')])
+        self.assertEqual(harness.db.get_total_announcements('site_a'), 1)
+        self.assertEqual(harness.record('1')['title'], 'Yeni Kopya')
 
     def test_second_run_does_not_resend(self):
         harness = self.make_harness()
@@ -81,6 +105,34 @@ class TestScheduler(SchedulerTestCase):
         harness.run([ann('1')])
 
         self.assertEqual(harness.run([{**ann('2'), 'id': ''}, ann('1')]), [])
+
+    def test_normal_run_deduplicates_repeated_ids_without_update_spam(self):
+        harness = self.make_harness()
+        page = [ann('1', 'Yeni Kopya'), ann('1', 'Eski Kopya')]
+        self.assertEqual(harness.run(page), [('new', '1')])
+        self.assertEqual(harness.run(page), [])
+        self.assertEqual(harness.run(page), [])
+
+    def test_normal_run_idless_cards_do_not_hide_recent_content_updates(self):
+        harness = self.make_harness()
+        harness.run([ann('1')])
+        harness.scraper.contents[content_url('1')] = 'Güncel içerik'
+        page = [{**ann(f'X{i}'), 'id': ''} for i in range(6)] + [ann('1')]
+
+        self.assertEqual(harness.run(page), [('update', '1')])
+
+    def test_normal_run_with_only_empty_ids_records_failure_not_recovery(self):
+        harness = self.make_harness()
+        harness.run([ann('1')])
+
+        harness.run([])
+        harness.run([])
+        harness.run([])
+        self.assertEqual(len(self.admin_alert.alerts), 1)
+
+        self.assertEqual(harness.run([{**ann('2'), 'id': '  '}]), [])
+        self.assertEqual(len(self.admin_alert.alerts), 1)
+        self.assertEqual(harness.scheduler.failure_counts['site_a'], 4)
 
     # ---------------------------------------------------- Güncelleme kuralları
 

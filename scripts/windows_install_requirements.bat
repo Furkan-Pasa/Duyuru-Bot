@@ -8,7 +8,7 @@ echo.
 echo [1/5] Python sanal ortami (.venv) olusturuluyor...
 
 :: Scriptin calistigi klasorun bir ustune (proje kok dizinine) git
-pushd %~dp0..
+pushd "%~dp0.."
 
 :: Python kontrolu
 where python >nul 2>nul

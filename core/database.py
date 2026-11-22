@@ -57,6 +57,7 @@ class Database:
         self._conn: Optional[sqlite3.Connection] = None
 
         self._ensure_directory()
+        self._validate_existing_database()
         self._create_schema()
 
     @property
@@ -69,6 +70,7 @@ class Database:
         """
         with self._lock:
             if self._conn is None:
+                connection = None
                 try:
                     connection = sqlite3.connect(
                         self.db_path,
@@ -79,9 +81,49 @@ class Database:
                     self._conn = connection
                     log_debug("✅ DB Bağlantısı (WAL modu) oluşturuldu.")
                 except Exception as e:
+                    if connection is not None:
+                        connection.close()
                     log_database_error("🛑 Veritabanı bağlantı", e)
                     raise
             return self._conn
+
+    def _validate_existing_database(self) -> None:
+        """Mevcut veritabanı dosyasını WAL moduna geçirmeden şema sürümü ve tablo uyumu açısından doğrular."""
+        if not os.path.exists(self.db_path) or os.path.getsize(self.db_path) == 0:
+            return
+
+        check_conn = None
+        try:
+            check_conn = sqlite3.connect(self.db_path)
+            existing_version = check_conn.execute("PRAGMA user_version").fetchone()[0]
+            tables = {
+                row[0]
+                for row in check_conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+                ).fetchall()
+            }
+        finally:
+            if check_conn is not None:
+                check_conn.close()
+
+        if (existing_version != 0 and existing_version != SCHEMA_VERSION) or (
+            existing_version == 0 and 'announcements' in tables
+        ):
+            message = (
+                f"Veritabanı şema sürümü uyumsuz (mevcut: v{existing_version}, "
+                f"beklenen: v{SCHEMA_VERSION}). Mevcut veritabanı dosyalarını "
+                f"temizleyip botu yeniden başlatın."
+            )
+            log_critical(f"🛑 [DATABASE] {message}")
+            raise RuntimeError(message)
+
+        if tables and 'announcements' not in tables:
+            message = (
+                "Veritabanı dosyası bu bota ait olmayan tablolar içeriyor. "
+                "Mevcut veritabanı dosyalarını kontrol edip temizleyin."
+            )
+            log_critical(f"🛑 [DATABASE] {message}")
+            raise RuntimeError(message)
 
     def _ensure_directory(self):
         """Veritabanı dosyasının bulunacağı klasörü (yoksa) oluşturur."""
@@ -94,18 +136,26 @@ class Database:
                 log_critical(f"🛑 '{db_dir}' klasörü oluşturulamadı: {e}")
                 raise
 
+    def _rollback_if_active(self) -> None:
+        """Açık ve aktif bir transaction varsa geri alır; kapalı bağlantıyı yeniden açmaz."""
+        if self._conn is not None and self._conn.in_transaction:
+            self._conn.rollback()
+
     def _create_schema(self):
-        """'announcements' tablosunu, kısmi kuyruk indeksini ve şema sürümünü oluşturur."""
+        """'announcements' tablosunu, kısmi kuyruk indeksini ve şema sürümünü atomik olarak oluşturur."""
         with self._lock:
             try:
                 cursor = self.conn.cursor()
+                cursor.execute("BEGIN IMMEDIATE")
                 cursor.execute(SCHEMA_SQL)
                 cursor.execute(PENDING_INDEX_SQL)
                 cursor.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
                 self.conn.commit()
                 log_debug(f"✅ Veritabanı şeması hazır (v{SCHEMA_VERSION})")
             except Exception as e:
+                self._rollback_if_active()
                 log_database_error("🛑 Şema oluşturma", e)
+                self.close()
                 raise
 
     def save_announcement(self, site_key: str, announcement: Dict, pending: Optional[str]) -> bool:
@@ -147,7 +197,7 @@ class Database:
 
             except Exception as e:
                 log_database_error(f"🛑 Duyuru kaydetme ({announcement.get('id')})", e)
-                self.conn.rollback()
+                self._rollback_if_active()
                 return False
 
     def get_announcement_by_id(self, site_key: str, announcement_id: str) -> Optional[Dict]:
@@ -236,7 +286,7 @@ class Database:
 
             except Exception as e:
                 log_database_error(f"🛑 Duyuru güncelleme ({announcement_id})", e)
-                self.conn.rollback()
+                self._rollback_if_active()
                 return False
 
     def get_pending_notifications(self, site_key: str) -> List[Dict]:
@@ -278,7 +328,7 @@ class Database:
 
             except Exception as e:
                 log_database_error(f"🛑 Bildirim gönderildi işaretleme (id={row_id})", e)
-                self.conn.rollback()
+                self._rollback_if_active()
 
     def record_notification_failure(self, row_id: int) -> int:
         """
@@ -299,7 +349,7 @@ class Database:
 
             except Exception as e:
                 log_database_error(f"🛑 Bildirim denemesi kaydetme (id={row_id})", e)
-                self.conn.rollback()
+                self._rollback_if_active()
                 return 0
 
     def abandon_notification(self, row_id: int) -> None:
@@ -311,7 +361,7 @@ class Database:
 
             except Exception as e:
                 log_database_error(f"🛑 Bildirimden vazgeçme (id={row_id})", e)
-                self.conn.rollback()
+                self._rollback_if_active()
 
     def get_total_announcements(self, site_key: Optional[str] = None) -> int:
         """

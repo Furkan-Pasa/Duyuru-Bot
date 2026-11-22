@@ -145,7 +145,7 @@ class DuyuruScheduler:
             site_config = data['config']
             scraper_instance = data['instance']
             site_name = site_config['name']
-            minutes = ','.join(site_config['schedule_minutes'])
+            minutes = ','.join(f"{int(m):02d}" for m in site_config['schedule_minutes'])
 
             # İlk çalıştırma zamanı (kademeli gecikme ile)
             first_run_time = datetime.now() + timedelta(seconds=initial_run_delay_seconds)
@@ -235,23 +235,33 @@ class DuyuruScheduler:
 
         try:
             announcements = scraper.scrape()
+            valid_announcements = self._filter_valid_announcements(site_name, announcements) if announcements else []
 
-            if not announcements:
-                log_warning(f"⚠️ Scheduler | [{site_name}]: Sayfada duyuru bulunamadı.")
-                self._record_scrape_failure(
-                    site_key,
-                    site_name,
-                    "Sayfada duyuru bulunamadı veya sayfa çekilemedi."
-                )
+            if not valid_announcements:
+                if announcements:
+                    log_warning(f"⚠️ Scheduler | [{site_name}]: Geçerli kimlikli duyuru bulunamadı.")
+                    reason = "Sayfada geçerli kimlikli duyuru bulunamadı."
+                else:
+                    log_warning(f"⚠️ Scheduler | [{site_name}]: Sayfada duyuru bulunamadı.")
+                    reason = "Sayfada duyuru bulunamadı veya sayfa çekilemedi."
+                self._record_scrape_failure(site_key, site_name, reason)
             else:
                 if self.db.get_total_announcements(site_key=site_key) == 0:
                     log_info(f"✨ [{site_name}]: Veritabanı boş. İlk çalıştırma ayarlanıyor.")
-                    queued_count = self._process_first_run(scraper, site_config, announcements)
+                    queued_count = self._process_first_run(scraper, site_config, valid_announcements)
                     log_task_finish(site_name, queued_count, 0)
+                    if self.db.get_total_announcements(site_key=site_key) > 0:
+                        self._record_scrape_success(site_key, site_name)
+                    else:
+                        self._record_scrape_failure(
+                            site_key,
+                            site_name,
+                            "Geçerli kimlikli duyuru kaydedilemedi."
+                        )
                 else:
-                    new_count, updated_count = self._process_normal_run(scraper, site_config, announcements)
+                    new_count, updated_count = self._process_normal_run(scraper, site_config, valid_announcements)
                     log_task_finish(site_name, new_count, updated_count)
-                self._record_scrape_success(site_key, site_name)
+                    self._record_scrape_success(site_key, site_name)
 
         # _run_check'in çökmemesi kritik, bu yüzden broad-except
         except Exception as e:
@@ -276,6 +286,24 @@ class DuyuruScheduler:
             log_error(f"❌ [{scraper.name}] İçerik çekilemedi: {ann['url']}, hata: {e}")
             return None
 
+    @staticmethod
+    def _filter_valid_announcements(site_name: str, announcements: List[Dict]) -> List[Dict]:
+        """ID'siz kayıtları eler, kimlikleri sadeleştirir ve yinelenen ID'lerde en yeni kaydı korur."""
+        valid: List[Dict] = []
+        seen_ids: Set[str] = set()
+        for ann in announcements:
+            raw_id = ann.get('id')
+            ann_id = str(raw_id).strip() if raw_id is not None else ''
+            if not ann_id:
+                log_warning(f"⚠️ [{site_name}]: ID'siz duyuru bulundu, atlanıyor: {ann.get('title')}")
+                continue
+            if ann_id in seen_ids:
+                log_debug(f"⚠️ [{site_name}]: Yinelenen duyuru ID atlanıyor: {ann_id}")
+                continue
+            seen_ids.add(ann_id)
+            valid.append({**ann, 'id': ann_id})
+        return valid
+
     def _process_first_run(self, scraper: BaseScraper, site_config: Dict, announcements: List[Dict]) -> int:
         """
         İlk çalıştırma: Veritabanını başlangıç verisiyle doldurur.
@@ -292,7 +320,12 @@ class DuyuruScheduler:
 
         # 'announcements' listesi en yeniden eskiye sıralı varsayılıyor
         announcements_to_save = announcements[:bot_config.FIRST_RUN_FETCH_LIMIT]
-        log_info(f"✨ [{scraper.name}] Sayfada {len(announcements)} duyuru bulundu. En yeni {len(announcements_to_save)} tanesi kaydediliyor...")
+        if not announcements_to_save:
+            return 0
+        log_info(
+            f"✨ [{scraper.name}] Sayfada {len(announcements)} geçerli duyuru bulundu. "
+            f"En yeni {len(announcements_to_save)} tanesi kaydediliyor..."
+        )
 
         saved_count = 0
         queued_count = 0
@@ -334,13 +367,14 @@ class DuyuruScheduler:
         total_being_checked = len(announcements_to_check)
         recent_announcements_limit = bot_config.NORMAL_RUN_UPDATE_CHECK_LIMIT
 
-        log_debug(f"[{site_name}] Normal çalıştırma: Sayfadaki {len(announcements)} duyurudan {total_being_checked} tanesi (son {recent_announcements_limit} tanesinin içeriği) kontrol edilecek.")
+        log_debug(f"[{site_name}] Normal çalıştırma: Sayfadaki {len(announcements)} geçerli duyurudan {total_being_checked} tanesi (son {recent_announcements_limit} tanesinin içeriği) kontrol edilecek.")
 
         for index, ann in enumerate(announcements_to_check):
-            ann_id = ann.get('id')
+            raw_id = ann.get('id')
+            ann_id = str(raw_id).strip() if raw_id is not None else ''
             if not ann_id:
-                log_warning(f"⚠️ [{site_name}]: ID'siz duyuru bulundu, atlanıyor: {ann.get('title')}")
                 continue
+            ann = {**ann, 'id': ann_id}
 
             db_record = self.db.get_announcement_by_id(site_key, ann_id)
 

@@ -8,4 +8,4 @@ cd "$(dirname "$0")/.."
 source ./.venv/bin/activate
 
 # Bot başlatılıyor (.env değişkenleri bot_config.py tarafından yüklenir)
-python3 bot_main.py
+exec python3 -u bot_main.py
