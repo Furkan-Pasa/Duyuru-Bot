@@ -163,12 +163,6 @@ pm2 delete duyuru-bot
 pm2 save --force
 ```
 
-Sunucuda PM2 ile yönetilen **başka hiçbir uygulama yoksa**, PM2 başlangıç servisini de kaldırabilirsiniz:
-
-```bash
-pm2 unstartup systemd
-```
-
 #### Yöntem B: Systemd servisi kullanılıyorsa
 
 Projeyle birlikte gelen kaldırma betiğini çalıştırın:
