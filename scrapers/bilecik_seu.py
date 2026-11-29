@@ -77,9 +77,9 @@ class BilecikSEUScraper(BaseScraper):
         [IMPLEMENTS BaseScraper]
         Ana liste sayfasının HTML'ini (soup) parse ederek duyuru listesini çıkarır.
 
-        BŞEÜ web sitesinin kart yapısını (div.icerik-eleman) baz alır.
+        BŞEÜ web sitesinin kart yapısını (article/div.icerik-eleman) baz alır.
         Her kart 'data-tarih' attribute'unda tarihi, 'data-icerikid' attribute'unda
-        sabit kimliği ve içindeki 'a' tag'ında başlık ile linki barındırır.
+        sabit kimliği ve başlık içindeki 'a' tag'ında başlık ile linki barındırır.
 
         Args:
             soup: `fetch_page`'den gelen BeautifulSoup nesnesi.
@@ -90,10 +90,10 @@ class BilecikSEUScraper(BaseScraper):
         announcements_list = []
         base_url = self.url or self.BASE_URL
 
-        cards = soup.find_all('div', class_='icerik-eleman')
+        cards = soup.find_all(['article', 'div'], class_='icerik-eleman')
 
         if not cards:
-            log_error(f"❌ {self.name}: 'icerik-eleman' class'lı div bulunamadı!")
+            log_error(f"❌ {self.name}: 'icerik-eleman' class'lı duyuru kartı bulunamadı!")
             return []
 
         log_debug(f"📋 [{self.name}] Sayfada {len(cards)} adet kart bulundu.")
@@ -110,7 +110,11 @@ class BilecikSEUScraper(BaseScraper):
                 else:
                     date = ''
 
-                link_tag = card.select_one('h6.card-title a') or card.find('a')
+                link_tag = (
+                    card.select_one('.ia-list-item__title a')
+                    or card.select_one('h6.card-title a')
+                    or card.find('a')
+                )
                 if not link_tag:
                     continue
 

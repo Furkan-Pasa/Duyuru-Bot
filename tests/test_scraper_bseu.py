@@ -55,6 +55,27 @@ class TestScraperBSEU(unittest.TestCase):
         self.assertTrue(all(item['id'].isdigit() for item in announcements))
         self.assertTrue(all(item['title'] and item['url'].startswith('https://') for item in announcements))
 
+    def test_parses_article_list_item_layout(self):
+        html = '''
+        <div id="icerikTabloBody">
+            <article class="ia-list-item icerik-eleman" role="listitem"
+                     data-icerikid="45285" data-tarih="2026-11-27T11:38:00">
+                <a class="ia-list-item__action" href="/bilgisayar/Icerik/duyuru-1"><i></i></a>
+                <div class="ia-list-item__body">
+                    <h3 class="ia-list-item__title">
+                        <a href="/bilgisayar/Icerik/duyuru-1">Bilgilendirme Toplantısı</a>
+                    </h3>
+                </div>
+            </article>
+        </div>
+        '''
+        self.assertEqual(self._parse(html), [{
+            'id': '45285',
+            'title': 'Bilgilendirme Toplantısı',
+            'url': 'https://www.bilecik.edu.tr/bilgisayar/Icerik/duyuru-1',
+            'date': '2026-11-27',
+        }])
+
     def test_uses_data_icerikid_as_id(self):
         result = self._parse(make_card(icerik_id='37353', href='/bilgisayar/Icerik/Baska_Slug'))
         self.assertEqual(result[0]['id'], '37353')
