@@ -1,13 +1,13 @@
 [project]
 name = "duyuru-bot"
-version = "0.50.1"
+version = "0.50.2"
 description = "Duyuru sitelerini periyodik olarak tarayan ve yeni/güncellenmiş duyuruları Telegram kanalına gönderen Python botu"
 authors = [
     {name = "Furkan Çelik"}
 ]
 readme = "README.md"
 license = {text = "GPL-3.0"}
-requires-python = ">=3.13"
+requires-python = ">=3.12"
 keywords = ["telegram", "bot", "scraper", "announcement", "web-scraping", "apscheduler"]
 
 dependencies = [

@@ -2,6 +2,7 @@ module.exports = {
   apps: [
     {
       name: "duyuru-bot",
+      cwd: __dirname,
       script: "bot_main.py",
       interpreter: "./.venv/bin/python3",
       instances: 1,

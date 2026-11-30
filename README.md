@@ -2,7 +2,7 @@
 
 ![Version](https://img.shields.io/github/v/release/Furkan-Pasa/Duyuru-Bot?include_prereleases&sort=semver&style=flat-square&label=version)
 ![License](https://img.shields.io/github/license/Furkan-Pasa/Duyuru-Bot?style=flat-square)
-![Python](https://img.shields.io/badge/python-3.13-blue?style=flat-square&logo=python&logoColor=white)
+![Python](https://img.shields.io/badge/python-3.12%2B-blue?style=flat-square&logo=python&logoColor=white)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-020202?style=flat-square)
 ![Last Commit](https://img.shields.io/github/last-commit/Furkan-Pasa/Duyuru-Bot?style=flat-square)
 ![Issues](https://img.shields.io/github/issues/Furkan-Pasa/Duyuru-Bot?style=flat-square)
@@ -30,7 +30,7 @@ Duyuru sitelerini periyodik olarak tarayan ve yeni/güncellenmiş duyuruları bi
 Proje **Windows** ve **Linux** işletim sistemleriyle uyumludur. Kurulum sürecini otomatize etmek için her platforma özel hazır scriptler mevcuttur.
 
 > [!IMPORTANT]
-> Bu proje **Python 3.13** sürümü kullanılarak geliştirilmiştir.
+> Bu proje **Python 3.12+** gerektirir.
 
 1. Projeyi klonlayın:
 
