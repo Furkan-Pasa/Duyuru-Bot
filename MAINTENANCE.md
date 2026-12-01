@@ -19,24 +19,13 @@ Bot kendi uygulama loglarını `logs/bot.log` dosyasına yazar ve gece yarısı 
 - **Sıfırdan kurulumda merkezi `/opt/log/duyuru-bot` klasörünü bağlamak için:**
 
   ```bash
-  sudo mkdir -p /opt/log/duyuru-bot/pm2
+  sudo mkdir -p /opt/log/duyuru-bot
   sudo chown -R $USER:$USER /opt/log/duyuru-bot
   rm -rf /opt/duyuru-bot/logs
   ln -s /opt/log/duyuru-bot /opt/duyuru-bot/logs
   ```
 
-### PM2 kullanılıyorsa
-
-| Açıklama | Komut |
-| :--- | :--- |
-| **Durumu Gör** | `pm2 list` |
-| **Canlı Kaynak İzleme** | `pm2 monit` |
-| **PM2 Hata Loglarını İzle** | `pm2 logs duyuru-bot --lines 100` |
-| **Botu Durdur** | `pm2 stop duyuru-bot` |
-| **Botu Yeniden Başlat** | `pm2 restart duyuru-bot` |
-| **Uygulamayı Sil** | `pm2 delete duyuru-bot` |
-
-### Systemd kullanılıyorsa
+### Servis durumu ve hata çıktıları
 
 ```bash
 sudo systemctl status duyuru-bot
@@ -48,14 +37,6 @@ sudo journalctl -u duyuru-bot -f
 ## ⏸️ Botu Durdurma ve Yeniden Başlatma
 
 Bot, `SIGINT` / `SIGTERM` sinyallerini yakalayarak açık veritabanı bağlantısını, HTTP oturumlarını ve Telegram döngüsünü güvenli şekilde kapatır.
-
-- **PM2 ile:**
-
-  ```bash
-  pm2 stop duyuru-bot       # Durdur
-  pm2 restart duyuru-bot    # Yeniden başlat
-  pm2 start duyuru-bot      # Tekrar başlat
-  ```
 
 - **Systemd ile:**
 
@@ -77,9 +58,8 @@ Proje klasörüne gidip botu durdurun, yeni kodu çekin, bağımlılıkları gü
 ```bash
 cd /opt/duyuru-bot
 
-# 1. Botu durdurun (kullandığınız yönteme göre birini seçin)
-pm2 stop duyuru-bot
-# veya: sudo systemctl stop duyuru-bot
+# 1. Botu durdurun
+sudo systemctl stop duyuru-bot
 
 # 2. Güncel kodu alın ve bağımlılıkları kurun
 git pull
@@ -89,8 +69,7 @@ git pull
 ./.venv/bin/python -m unittest discover -s tests -v
 
 # 4. Botu tekrar başlatın
-pm2 start duyuru-bot
-# veya: sudo systemctl start duyuru-bot
+sudo systemctl start duyuru-bot
 ```
 
 > **Veritabanı şema güncellemesi notu:** Yeni bir sürüm veritabanı şema sürümünü (`PRAGMA user_version`) değiştirirse, bot uyumsuz şemaya karşı hata vererek durur; bu durumda aşağıdaki "Veri ve Log Temizliği" bölümündeki komutla `data/duyurular.db*` dosyalarını temizleyip botu yeniden başlatın.
@@ -117,7 +96,7 @@ Projedeki birim testleri standart Python `unittest` altyapısını kullanır ve 
 
 ## 🧹 Veri ve Log Temizliği (Botu Silmeden Sıfırlama)
 
-Botu kaldırmadan yalnızca veritabanını veya biriken logları temizlemek için önce botu durdurun (`pm2 stop` veya `systemctl stop`), ardından ilgili dosyaları silin:
+Botu kaldırmadan yalnızca veritabanını veya biriken logları temizlemek için önce botu durdurun (`sudo systemctl stop duyuru-bot`), ardından ilgili dosyaları silin:
 
 ```bash
 cd /opt/duyuru-bot
@@ -126,21 +105,11 @@ cd /opt/duyuru-bot
 # (Bir sonraki açılışta bot "İlk Çalıştırma" olarak sıfırdan başlar)
 rm -f data/duyurular.db data/duyurular.db-wal data/duyurular.db-shm
 
-# Eski uygulama ve PM2 loglarını temizlemek için
-rm -f logs/bot.log* logs/pm2/*.log
+# Eski uygulama loglarını temizlemek için
+rm -f logs/bot.log*
 ```
 
-> **PM2 Log Rotation (Opsiyonel):** PM2'nin kendi hata loglarının (`logs/pm2/`) büyümesini önlemek için `pm2-logrotate` eklentisini kurabilirsiniz:
->
-> ```bash
-> pm2 install pm2-logrotate
-> pm2 set pm2-logrotate:max_size 10M
-> pm2 set pm2-logrotate:rotateInterval '0 0 * * 0'
-> pm2 set pm2-logrotate:retain 4
-> pm2 set pm2-logrotate:compress true
-> ```
-
-Temizlik sonrası botu tekrar başlatın (`pm2 start duyuru-bot` veya `sudo systemctl start duyuru-bot`).
+Temizlik sonrası botu tekrar başlatın (`sudo systemctl start duyuru-bot`).
 
 ---
 
@@ -149,21 +118,6 @@ Temizlik sonrası botu tekrar başlatın (`pm2 start duyuru-bot` veya `sudo syst
 Botu arka plan servisi ve tüm dosyalarıyla birlikte sunucudan tamamen silmek için aşağıdaki adımları sırasıyla uygulayın.
 
 ### 1. Arka Plan Servisini Kaldırma
-
-Kurulumda hangi yöntemi kullandıysanız yalnızca ona ait adımları çalıştırın:
-
-#### Yöntem A: PM2 servisi kullanılıyorsa
-
-```bash
-# Uygulamayı durdur ve PM2 listesinden sil
-pm2 stop duyuru-bot
-pm2 delete duyuru-bot
-
-# Güncel (boş) listeyi kaydet ki sunucu yeniden başladığında tekrar açılmasın
-pm2 save --force
-```
-
-#### Yöntem B: Systemd servisi kullanılıyorsa
 
 Projeyle birlikte gelen kaldırma betiğini çalıştırın:
 

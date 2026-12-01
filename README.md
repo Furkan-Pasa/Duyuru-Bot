@@ -107,45 +107,7 @@ Bot başladıktan sonra terminalde `"🤖 BOT ÇALIŞIYOR. Kapatmak için CTRL+C
 
 ### 🚀 Linux Sunucu Kurulumu (Production)
 
-Linux sunucularda botu arka planda ve sürekli çalışır halde tutmak için iki yöntem mevcuttur.
-
-#### Yöntem 1: PM2 ile Çalıştırma (Önerilen)
-
-PM2, uygulamanızı yöneten, bellek optimizasyonu yapan ve çökme durumunda otomatik yeniden başlatan gelişmiş bir araçtır.
-
-1.  **PM2'yi Yükleyin:**
-
-    ```bash
-    sudo npm install pm2 -g
-    ```
-
-2.  **Botu Başlatın:**
-
-    ```bash
-    pm2 start ecosystem.config.js
-    ```
-
-    > `ecosystem.config.js` yapılandırması sayesinde bot, maksimum 300MB bellek kullanacak şekilde ve otomatik restart özelliğiyle açılır. PM2 çıktı logları devre dışıdır (bot kendi loglama sistemini kullanır), sadece hata logları `logs/pm2/` altında tutulur.
-
-3.  **Sunucu Yeniden Başladığında Otomatik Açılma:**
-    Sunucu reboot edildiğinde botun tekrar çalışması için:
-
-    ```bash
-    # 1. Şu komutu çalıştırın:
-    pm2 startup
-
-    # 2. Terminalde size "sudo env PATH=..." ile başlayan uzun bir komut verecek.
-    #    O satırı kopyalayın ve terminale yapıştırıp çalıştırın.
-
-    # 3. Son olarak mevcut listeyi kaydedin:
-    pm2 save
-    ```
-
----
-
-#### Yöntem 2: Systemd Servisi (Alternatif)
-
-Harici bir araç (npm/pm2) kurmak istemiyorsanız, Linux'un yerleşik servis yöneticisini kullanabilirsiniz.
+Linux sunucularda bot, arka planda ve sürekli çalışması için systemd servisi olarak kurulur. systemd bot çökerse yeniden başlatır ve sunucu açıldığında botu kendiliğinden başlatır.
 
 1.  **Servisi Kurun ve Başlatın:**
 

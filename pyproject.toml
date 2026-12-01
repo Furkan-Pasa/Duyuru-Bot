@@ -1,6 +1,6 @@
 [project]
 name = "duyuru-bot"
-version = "0.50.2"
+version = "0.51.0"
 description = "Duyuru sitelerini periyodik olarak tarayan ve yeni/güncellenmiş duyuruları Telegram kanalına gönderen Python botu"
 authors = [
     {name = "Furkan Çelik"}

@@ -72,8 +72,8 @@ echo "---------------------------------------------------"
 
 echo
 echo "[5/5] Gerekli dizinler oluşturuluyor..."
-# logs, logs/pm2 ve data dizinlerini oluştur
-mkdir -p logs/pm2
+# logs ve data dizinlerini oluştur
+mkdir -p logs
 mkdir -p data
 
 echo
