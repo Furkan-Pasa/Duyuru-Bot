@@ -4,8 +4,6 @@
 ![License](https://img.shields.io/github/license/Furkan-Pasa/Duyuru-Bot?style=flat-square)
 ![Python](https://img.shields.io/badge/python-3.12%2B-blue?style=flat-square&logo=python&logoColor=white)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-020202?style=flat-square)
-![Last Commit](https://img.shields.io/github/last-commit/Furkan-Pasa/Duyuru-Bot?style=flat-square)
-![Issues](https://img.shields.io/github/issues/Furkan-Pasa/Duyuru-Bot?style=flat-square)
 ![Repo Size](https://img.shields.io/github/repo-size/Furkan-Pasa/Duyuru-Bot?style=flat-square)
 
 Duyuru sitelerini periyodik olarak tarayan ve yeni/güncellenmiş duyuruları bir Telegram kanalına gönderen Python botu.
